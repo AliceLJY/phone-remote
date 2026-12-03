@@ -48,7 +48,7 @@ for (const [ep, body] of ENDPOINTS) {
       assert.deepEqual(r.json, { error: "bad token" }, label);
     }
     assert.deepEqual(srv.calls().filter((c) => c.cmd !== "tailscale"), [], "401 时不应调用 osascript/open");
-    assert.equal(fs.existsSync(path.join(srv.dir, ".clip.tmp")), false, "401 时不应写 .clip.tmp");
+    assert.deepEqual(fs.readdirSync(srv.dir).filter((f) => f.startsWith(".clip")), [], "401 时不应写中转文件");
     assert.equal(fs.existsSync(path.join(srv.dir, ".launch.command")), false, "401 时不应写 .launch.command");
     assert.ok(srv.alive(), "服务不应因错 token 退出");
   });

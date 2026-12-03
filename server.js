@@ -21,7 +21,7 @@ const os = require("os");
 const PORT = Number(process.env.PORT) || 8787;
 const HOST = require("./host").resolveHost(process.env); // 默认只听本机；要给手机用，显式传 HOST=0.0.0.0 或 Tailscale IP
 const DIR = __dirname;
-const CLIP_TMP = path.join(DIR, ".clip.tmp"); // 文本中转文件（覆盖写，已 gitignore）
+// 文本中转文件：每条请求一个 .clip-<随机>.tmp，用完即删（已 gitignore）
 const LAUNCH_TMP = path.join(DIR, ".launch.command"); // 一键打开的启动脚本（覆盖写，已 gitignore）
 
 // ── 持久 token（首次生成写入 .token，重启后 URL 不变）──
@@ -108,14 +108,27 @@ function osa(scriptLines) {
 //   （写入后 pbpaste 读回空，已实测），而 osascript 的 `the clipboard` 走 AppKit 正常。
 // 为什么走文件而非 system attribute 传参：后者对中文报 -1700。
 // 文本走文件、路径为固定常量，绝不拼进脚本，杜绝注入；read as «class utf8» 保证中文正确。
-// simplified: 覆盖 mini 当前剪贴板；.clip.tmp 覆盖写不删（已 gitignore）。
-function typeText(text) {
-  fs.writeFileSync(CLIP_TMP, text, { encoding: "utf8", mode: 0o600 });
-  fs.chmodSync(CLIP_TMP, 0o600); // mode 只在新建时生效，旧文件补一次
-  return osa([
-    `set the clipboard to (read POSIX file "${CLIP_TMP}" as «class utf8»)`,
-    'tell application "System Events" to keystroke "v" using command down',
-  ]);
+// simplified: 覆盖 mini 当前剪贴板。
+async function typeText(text) {
+  const file = path.join(DIR, `.clip-${crypto.randomBytes(8).toString("hex")}.tmp`);
+  fs.writeFileSync(file, text, { encoding: "utf8", mode: 0o600, flag: "wx" });
+  try {
+    await osa([
+      `set the clipboard to (read POSIX file "${file}" as «class utf8»)`,
+      'tell application "System Events" to keystroke "v" using command down',
+    ]);
+  } finally {
+    fs.rmSync(file, { force: true });
+  }
+}
+
+// 所有 osascript 动作（输入文字、按键）排进同一个队列，按到达顺序逐个执行：
+// 剪贴板和键盘焦点是全机共享的，两个动作交错就会串字或乱序。前一个失败不影响后一个。
+let osaQueue = Promise.resolve();
+function enqueue(job) {
+  const run = osaQueue.then(job);
+  osaQueue = run.catch(() => {});
+  return run;
 }
 
 // shell 单引号转义：把值裹进单引号，内部的单引号按 '"'"' 的老办法拆开。
@@ -181,13 +194,16 @@ async function handle(req, res) {
     try {
       if (url.pathname === "/type") {
         const text = typeof body.text === "string" ? body.text : "";
-        if (text) await typeText(text);
-        if (body.enter) await osa(buildKeyScript(KEYS.enter));
+        // 粘贴和它的回车放在同一个队列任务里，中间不会插进别的动作
+        await enqueue(async () => {
+          if (text) await typeText(text);
+          if (body.enter) await osa(buildKeyScript(KEYS.enter));
+        });
         return send(res, 200, { ok: true });
       } else if (url.pathname === "/key") {
         const k = Object.hasOwn(KEYS, body.action) ? KEYS[body.action] : undefined;
         if (!k) return send(res, 400, { error: "unknown action: " + body.action });
-        await osa(buildKeyScript(k));
+        await enqueue(() => osa(buildKeyScript(k)));
         return send(res, 200, { ok: true });
       } else {
         if (!Object.hasOwn(APPS, body.app)) return send(res, 400, { error: "unknown app: " + body.app });

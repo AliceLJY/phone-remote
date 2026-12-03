@@ -10,17 +10,19 @@ const { startServer, request, post } = require("./helpers/harness");
 const mode = (p) => fs.statSync(p).mode & 0o777;
 
 let srv;
-before(async () => {
-  // 预先放一个 0644 的旧中转文件，确认会被收回到 0600
-  srv = await startServer({ prepare: (dir) => fs.writeFileSync(path.join(dir, ".clip.tmp"), "old", { mode: 0o644 }) });
-});
+before(async () => { srv = await startServer(); });
 after(async () => { await srv.stop(); });
 
 const osa = () => srv.callsOf("osascript");
-const pasteScript = (dir) => [
-  "-e", `set the clipboard to (read POSIX file "${path.join(dir, ".clip.tmp")}" as «class utf8»)`,
-  "-e", 'tell application "System Events" to keystroke "v" using command down',
-];
+const reEsc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+// 每条请求用自己的中转文件：服务目录下的 .clip-<随机 hex>.tmp
+const assertPasteArgs = (args, dir) => {
+  assert.equal(args.length, 4);
+  assert.equal(args[0], "-e");
+  assert.match(args[1], new RegExp(`^set the clipboard to \\(read POSIX file "${reEsc(dir)}/\\.clip-[0-9a-f]+\\.tmp" as «class utf8»\\)$`));
+  assert.deepEqual(args.slice(2), ["-e", 'tell application "System Events" to keystroke "v" using command down']);
+};
+const clipLeftovers = (dir) => fs.readdirSync(dir).filter((f) => f.startsWith(".clip"));
 const ENTER = ["-e", 'tell application "System Events" to key code 36'];
 
 test("各种难缠的文本：中转文件内容逐字节一致，脚本参数里没有一个字来自用户", async () => {
@@ -40,9 +42,12 @@ test("各种难缠的文本：中转文件内容逐字节一致，脚本参数�
     assert.equal(calls.length, n + 1, "只粘贴一次，不回车");
     const c = calls.at(-1);
     assert.equal(c.clip, text, "osascript 运行时中转文件里是原文");
-    assert.deepEqual(c.args, pasteScript(srv.dir));
+    assert.equal(c.clipMode, 0o600, "中转文件权限 0600");
+    assertPasteArgs(c.args, srv.dir);
   }
-  assert.equal(mode(path.join(srv.dir, ".clip.tmp")), 0o600);
+  const files = new Set(osa().map((c) => c.clipFile).filter(Boolean));
+  assert.equal(files.size, texts.length, "每条请求用自己的中转文件");
+  assert.deepEqual(clipLeftovers(srv.dir), [], "用完删掉");
 });
 
 test("enter: true 时先粘贴、再单独发回车", async () => {
@@ -51,7 +56,7 @@ test("enter: true 时先粘贴、再单独发回车", async () => {
   assert.equal(r.status, 200);
   const calls = osa().slice(n);
   assert.equal(calls.length, 2);
-  assert.deepEqual(calls[0].args, pasteScript(srv.dir));
+  assertPasteArgs(calls[0].args, srv.dir);
   assert.deepEqual(calls[1].args, ENTER);
 });
 
@@ -81,7 +86,6 @@ test("坏 JSON 回 400，不调 osascript", async () => {
 });
 
 test("超过 1MB 的请求体：不粘贴、不写中转文件，服务照常活着", async () => {
-  const before = fs.readFileSync(path.join(srv.dir, ".clip.tmp"), "utf8");
   const n = osa().length;
   const big = JSON.stringify({ text: "y".repeat(1_100_000) });
   let status;
@@ -92,7 +96,7 @@ test("超过 1MB 的请求体：不粘贴、不写中转文件，服务照常活
   }
   assert.notEqual(status, 200);
   assert.equal(osa().length, n);
-  assert.equal(fs.readFileSync(path.join(srv.dir, ".clip.tmp"), "utf8"), before);
+  assert.deepEqual(clipLeftovers(srv.dir), []);
   const h = await request(srv.port, { path: "/health" });
   assert.equal(h.status, 200);
 });
@@ -104,5 +108,6 @@ test("osascript 粘贴失败时回 500，且不再发回车", async () => {
     assert.equal(r.status, 500);
     assert.equal(r.json.error, "System Events got an error (-25211)");
     assert.equal(s2.callsOf("osascript").length, 1);
+    assert.deepEqual(clipLeftovers(s2.dir), [], "粘贴失败也要删掉中转文件");
   } finally { await s2.stop(); }
 });

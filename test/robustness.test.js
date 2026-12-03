@@ -111,15 +111,41 @@ for (const ep of ["/type", "/key", "/launch"]) {
   });
 }
 
-knownBug("两条 /type 几乎同时到达时共用同一个 .clip.tmp，前一条粘出来的是后一条的文字（server.js:112-116）", "粘贴内容串了", async () => {
-  // 替身 osascript 等 400ms 再读中转文件，模拟真实粘贴的耗时
-  await withServer({ env: { STUB_OSA_SLEEP_MS: "400" } }, async (srv) => {
+// 替身 osascript 等一会儿再读中转文件，模拟真实粘贴的耗时
+const pasteCalls = (srv) => srv.callsOf("osascript").filter((c) => c.clipFile);
+
+test("两条 /type 几乎同时到达：各粘各的，按到达顺序", async () => {
+  await withServer({ env: { STUB_OSA_SLEEP_MS: "300" } }, async (srv) => {
     const a = post(srv, "/type", { text: "第一条：git status" });
     await new Promise((r) => setTimeout(r, 50));
     const b = post(srv, "/type", { text: "第二条：npm test" });
     await Promise.all([a, b]);
-    const pasted = srv.callsOf("osascript").map((c) => c.clip).sort();
-    assert.deepEqual(pasted, ["第一条：git status", "第二条：npm test"].sort(), "粘贴内容串了：" + JSON.stringify(pasted));
+    assert.deepEqual(pasteCalls(srv).map((c) => c.clip), ["第一条：git status", "第二条：npm test"], "粘贴内容串了");
+  });
+});
+
+test("三条带回车的 /type 并发：依次粘贴各自的内容，每条的回车紧跟在自己的粘贴后面", async () => {
+  await withServer({ env: { STUB_OSA_SLEEP_MS: "200" } }, async (srv) => {
+    const ps = [];
+    for (const text of ["AAA", "BBB", "CCC"]) {
+      ps.push(post(srv, "/type", { text, enter: true }));
+      await new Promise((r) => setTimeout(r, 40));
+    }
+    assert.deepEqual((await Promise.all(ps)).map((r) => r.status), [200, 200, 200]);
+    const seq = srv.callsOf("osascript").map((c) => (c.clipFile ? "paste:" + c.clip : "enter"));
+    assert.deepEqual(seq, ["paste:AAA", "enter", "paste:BBB", "enter", "paste:CCC", "enter"]);
+  });
+});
+
+test("先发文字、紧接着发回车键：回车在粘贴之后执行", async () => {
+  // 粘贴耗时 300ms、单发按键不等：不排队的话回车一定先落地
+  await withServer({ env: { STUB_OSA_PASTE_SLEEP_MS: "300" } }, async (srv) => {
+    const a = post(srv, "/type", { text: "ls" });
+    await new Promise((r) => setTimeout(r, 20));
+    const b = post(srv, "/key", { action: "enter" });
+    await Promise.all([a, b]);
+    const seq = srv.callsOf("osascript").map((c) => (c.clipFile ? "paste:" + c.clip : c.args[1]));
+    assert.deepEqual(seq, ["paste:ls", 'tell application "System Events" to key code 36']);
   });
 });
 
@@ -140,11 +166,11 @@ knownBug("服务所在目录的路径里有双引号时，/type 生成的 AppleS
   await withServer({ dirName: 'phone "remote"' }, async (srv) => {
     const r = await post(srv, "/type", { text: "hi" });
     assert.equal(r.status, 200);
-    const script = srv.callsOf("osascript")[0].args[1];
-    const clip = path.join(srv.dir, ".clip.tmp");
+    const call = srv.callsOf("osascript")[0];
+    const script = call.args[1];
     // 修好后应当把 " 和 \ 转义，AppleScript 读到的仍是同一个路径
-    const escaped = clip.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+    const escaped = call.clipFile.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+    assert.ok(call.clipFile.startsWith(srv.dir + path.sep), call.clipFile);
     assert.equal(script, `set the clipboard to (read POSIX file "${escaped}" as «class utf8»)`, "AppleScript 里的路径没有转义");
-    assert.ok(fs.existsSync(clip));
   });
 });

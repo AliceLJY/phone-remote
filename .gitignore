@@ -4,3 +4,4 @@
 node_modules/
 .clip.tmp
 .launch.command
+.clip-*.tmp
