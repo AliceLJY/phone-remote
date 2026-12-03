@@ -57,6 +57,7 @@ async function startServer(opts = {}) {
   fs.mkdirSync(home, { recursive: true });
   fs.copyFileSync(path.join(REPO, "server.js"), path.join(dir, "server.js"));
   fs.copyFileSync(path.join(REPO, "index.html"), path.join(dir, "index.html"));
+  fs.copyFileSync(path.join(REPO, "host.js"), path.join(dir, "host.js"));
   writeStubs(bin);
   const log = path.join(root, "calls.jsonl");
   if (opts.token !== undefined) {

@@ -3,7 +3,6 @@
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const net = require("net");
-const os = require("os");
 const fs = require("fs");
 const path = require("path");
 const { startServer, request, post } = require("./helpers/harness");
@@ -39,18 +38,36 @@ function rawHttp(port, text) {
   });
 }
 
-const lanIPv4 = Object.values(os.networkInterfaces()).flat().find((a) => a && a.family === "IPv4" && !a.internal);
+// 监听地址：不实际监听任何非回环地址也能验证。
+// ① 解析 HOST 配置的函数单独断言默认值；② 用 IPv6 回环 ::1 证明 server.js 确实按这个函数的结果去 listen。
+const { resolveHost } = require("../host");
 
-test("不设 HOST 时只听 127.0.0.1：本机能连，局域网地址连不上", { skip: !lanIPv4 && "本机没有非回环 IPv4 地址" }, async () => {
-  await withServer({}, async (srv) => {
-    assert.equal(await tryConnect("127.0.0.1", srv.port), "connected");
-    assert.notEqual(await tryConnect(lanIPv4.address, srv.port), "connected");
+test("监听地址：不设 HOST（或设成空）时是 127.0.0.1，显式设了就照用", () => {
+  assert.equal(resolveHost({}), "127.0.0.1");
+  assert.equal(resolveHost({ HOST: "" }), "127.0.0.1");
+  assert.equal(resolveHost({ HOST: "0.0.0.0" }), "0.0.0.0");
+  assert.equal(resolveHost({ HOST: "100.64.0.1" }), "100.64.0.1");
+});
+
+function canListen(host) {
+  return new Promise((resolve) => {
+    const s = net.createServer();
+    s.once("error", () => resolve(false));
+    s.listen(0, host, () => s.close(() => resolve(true)));
+  });
+}
+
+test("server.js 按 HOST 配置去监听：HOST=::1 时只有 ::1 能连，127.0.0.1 连不上", async (t) => {
+  if (!(await canListen("::1"))) return t.skip("本机没有 IPv6 回环");
+  await withServer({ env: { HOST: "::1" } }, async (srv) => {
+    assert.equal(await tryConnect("::1", srv.port), "connected");
+    assert.notEqual(await tryConnect("127.0.0.1", srv.port), "connected");
   });
 });
 
-test("显式 HOST=0.0.0.0 时局域网地址也能连（说明上一条测的是默认值，不是环境原因）", { skip: !lanIPv4 && "本机没有非回环 IPv4 地址" }, async () => {
-  await withServer({ env: { HOST: "0.0.0.0" } }, async (srv) => {
-    assert.equal(await tryConnect(lanIPv4.address, srv.port), "connected");
+test("不设 HOST 时服务监听在 127.0.0.1", async () => {
+  await withServer({}, async (srv) => {
+    assert.equal(await tryConnect("127.0.0.1", srv.port), "connected");
   });
 });
 
