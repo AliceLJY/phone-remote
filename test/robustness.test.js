@@ -149,7 +149,7 @@ test("先发文字、紧接着发回车键：回车在粘贴之后执行", async
   });
 });
 
-knownBug("请求体超过 1MB 时先断开连接再回 400，客户端收不到「body too large」，前端只会显示「连不上 mini」（server.js:164、192）", "客户端拿到的是连接错误", async () => {
+knownBug("请求体超过 1MB 时先断开连接再回 400，客户端收不到「body too large」，前端只会显示「连不上 mini」（server.js:190、218）", "客户端拿到的是连接错误", async () => {
   await withServer({}, async (srv) => {
     const body = JSON.stringify({ text: "y".repeat(1_100_000) });
     let r;
@@ -162,7 +162,7 @@ knownBug("请求体超过 1MB 时先断开连接再回 400，客户端收不到�
   });
 });
 
-knownBug("服务所在目录的路径里有双引号时，/type 生成的 AppleScript 字符串被截断（server.js:117，路径未转义）", "路径没有转义", async () => {
+knownBug("服务所在目录的路径里有双引号时，/type 生成的 AppleScript 字符串被截断（server.js:120，路径未转义）", "路径没有转义", async () => {
   await withServer({ dirName: 'phone "remote"' }, async (srv) => {
     const r = await post(srv, "/type", { text: "hi" });
     assert.equal(r.status, 200);
