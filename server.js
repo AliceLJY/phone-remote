@@ -22,7 +22,10 @@ const PORT = Number(process.env.PORT) || 8787;
 const HOST = require("./host").resolveHost(process.env); // 默认只听本机；要给手机用，显式传 HOST=0.0.0.0 或 Tailscale IP
 const DIR = __dirname;
 // 文本中转文件：每条请求一个 .clip-<随机>.tmp，用完即删（已 gitignore）
-const LAUNCH_TMP = path.join(DIR, ".launch.command"); // 一键打开的启动脚本（覆盖写，已 gitignore）
+// 一键打开的启动脚本：每次 /launch 一个 .launch-<随机>.command（已 gitignore），见 launchApp
+const LAUNCH_SCRIPT_RE = /^\.launch-[0-9a-f]{16}\.command$/;
+const LAUNCH_LEGACY = ".launch.command"; // 旧版本覆盖写的固定文件名，升级后由清理顺手收掉
+const LAUNCH_SCRIPT_MAX_AGE_MS = 10 * 60 * 1000;
 
 // ── 持久 token（首次生成写入 .token，重启后 URL 不变）──
 const tokenFile = path.join(DIR, ".token");
@@ -138,20 +141,43 @@ const shq = (v) => "'" + String(v).replace(/'/g, "'\\''") + "'";
 // 为什么不用 `tell application "Terminal" to do script`：那条路走 Apple Events，
 //   需要单独的「自动化」TCC 授权，而本服务由 launchd 后台拉起，授权弹窗未必有人看得见。
 //   open 走 LaunchServices，不需要额外授权 —— 实测从非 GUI 会话也能开出窗口并执行脚本。
-// 脚本内容全部来自 APPS 表和 LAUNCH_CWD 两个常量，没有一个字符来自请求体，无注入面。
+// 脚本内容全部来自 APPS 表、LAUNCH_CWD 和服务自己生成的脚本路径，没有一个字符来自请求体，无注入面。
 // simplified: 用 exec，CLI 退出后窗口即完；要接着干就再点一次按钮。
 //
 // 窗口抢焦点这件事放在脚本里做，不在服务端做：本服务由 launchd 拉起、无 UI，
 // 系统不让它把别的 app 提到前台（实测 open 出来的窗口停在后台）。而脚本是
 // Terminal 自己的子进程，activate 由它发出就能生效，也不需要给本服务申请
 // 「自动化」授权。失败就静默跳过——窗口照样开着，只是得手点一下。
+//
+// 每次一个随机文件名：open 返回时 Terminal 还没读脚本，共用一个文件的话，
+// 两次很快的 /launch 会互相覆盖，两个窗口都开成后一个应用。
+// 清理分两层，服务端都不在 open 返回后立刻删（那时 Terminal 还没读）：
+//  1. 脚本第一行删掉自己：此时 shell 已经打开了脚本文件，删目录项不影响它往下读。
+//     路径用 shq 引起来，带空格、引号、$ 都只删这一个文件。
+//  2. 没被跑起来的（open 失败、Terminal 没读）靠按年龄清：服务启动时和每次 /launch 前，
+//     删掉超过 10 分钟的旧脚本。10 分钟远长于 Terminal 读脚本要的时间，删不到还没读的。
+function sweepLaunchScripts(now = Date.now()) {
+  let names;
+  try { names = fs.readdirSync(DIR); } catch { return; }
+  for (const name of names) {
+    if (name !== LAUNCH_LEGACY && !LAUNCH_SCRIPT_RE.test(name)) continue;
+    const file = path.join(DIR, name);
+    try {
+      const st = fs.lstatSync(file);
+      if (st.isFile() && now - st.mtimeMs > LAUNCH_SCRIPT_MAX_AGE_MS) fs.rmSync(file, { force: true });
+    } catch {} // 清理失败不影响启动，下次再清
+  }
+}
+
 function launchApp(key) {
   const app = APPS[key];
-  const script = `#!/bin/zsh\ncd ${shq(LAUNCH_CWD)} || exit 1\nosascript -e 'tell application "Terminal" to activate' >/dev/null 2>&1\nexec ${app.cmd}\n`;
-  fs.writeFileSync(LAUNCH_TMP, script, { mode: 0o700 });
-  fs.chmodSync(LAUNCH_TMP, 0o700); // writeFileSync 的 mode 只在新建时生效，覆盖写要补一刀
+  sweepLaunchScripts();
+  const file = path.join(DIR, `.launch-${crypto.randomBytes(8).toString("hex")}.command`);
+  const script = `#!/bin/zsh\nrm -f -- ${shq(file)}\ncd ${shq(LAUNCH_CWD)} || exit 1\nosascript -e 'tell application "Terminal" to activate' >/dev/null 2>&1\nexec ${app.cmd}\n`;
+  fs.writeFileSync(file, script, { mode: 0o700, flag: "wx" }); // wx：万一撞名也不覆盖别人的脚本
+  fs.chmodSync(file, 0o700); // umask 可能削掉 mode 里的位，补一刀
   return new Promise((resolve, reject) => {
-    execFile("open", ["-a", "Terminal", LAUNCH_TMP], { timeout: 5000 }, (err, _out, stderr) => {
+    execFile("open", ["-a", "Terminal", file], { timeout: 5000 }, (err, _out, stderr) => {
       if (err) reject(new Error((stderr || err.message).trim()));
       else resolve();
     });
@@ -229,6 +255,8 @@ const server = http.createServer((req, res) => {
     else res.destroy();
   });
 });
+
+sweepLaunchScripts(); // 收掉上次运行留下、早已超时的启动脚本
 
 server.listen(PORT, HOST, () => {
   execFile("tailscale", ["ip", "-4"], (err, out) => {
