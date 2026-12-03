@@ -1,0 +1,8 @@
+{
+  "name": "phone-remote",
+  "private": true,
+  "description": "测试入口；服务本身仍然零 npm 依赖，只用 Node 标准库",
+  "scripts": {
+    "test": "node --test test/*.test.js"
+  }
+}
