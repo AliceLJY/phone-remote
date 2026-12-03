@@ -160,8 +160,10 @@ function send(res, code, obj) {
   res.end(body);
 }
 
-const server = http.createServer(async (req, res) => {
-  const url = new URL(req.url, `http://${req.headers.host}`);
+async function handle(req, res) {
+  // Host 头或请求行畸形（如 Host: a b、GET //[/）时 new URL 会抛错：回 400 结束这一个请求
+  let url;
+  try { url = new URL(req.url, `http://${req.headers.host}`); } catch { return send(res, 400, { error: "bad request" }); }
 
   // 首页：返回遥控器网页（页面本身无秘密，token 由访问者从 URL 带入）
   if (req.method === "GET" && url.pathname === "/") {
@@ -198,6 +200,17 @@ const server = http.createServer(async (req, res) => {
   }
 
   send(res, 404, { error: "not found" });
+}
+
+// 兜底：处理函数里任何没预料到的异常都只结束这一个请求（回 500），进程不退出。
+// 日志只记方法、不带查询串的路径和错误类型：查询串里有 token，错误消息可能带出请求体。
+const server = http.createServer((req, res) => {
+  handle(req, res).catch((e) => {
+    const p = String(req.url || "").split("?")[0];
+    console.error(`phone-remote: 未预料的错误 ${(e && e.name) || "Error"}，${req.method} ${p}`);
+    if (!res.headersSent) send(res, 500, { error: "internal error" });
+    else res.destroy();
+  });
 });
 
 server.listen(PORT, HOST, () => {

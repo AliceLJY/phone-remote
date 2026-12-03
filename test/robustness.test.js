@@ -73,14 +73,26 @@ test("不设 HOST 时服务监听在 127.0.0.1", async () => {
 
 // ── 疑似 bug ──
 
-knownBug("Host 头不合法（如「a b」）时整个服务进程崩溃，不需要 token（server.js:164）", "服务进程已退出", async () => {
+test("Host 头或请求行畸形时回 400，进程不退出、不需要 token 也打不掉", async () => {
+  const cases = [
+    "GET /health HTTP/1.1\r\nHost: a b\r\nConnection: close\r\n\r\n",
+    "GET /health HTTP/1.1\r\nHost: [\r\nConnection: close\r\n\r\n",
+    "GET /health HTTP/1.1\r\nHost:\r\nConnection: close\r\n\r\n",
+    "GET /health HTTP/1.1\r\nHost: a:99999\r\nConnection: close\r\n\r\n",
+    "GET //[/health HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+    "GET http://[/health HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+    "POST /type?t=nope HTTP/1.1\r\nHost: a b\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}",
+  ];
   await withServer({}, async (srv) => {
-    const reply = await rawHttp(srv.port, "GET /health HTTP/1.1\r\nHost: a b\r\nConnection: close\r\n\r\n");
-    // 给进程一点时间：崩的话会在这里退出
-    await new Promise((r) => setTimeout(r, 300));
-    assert.ok(srv.alive(), "服务进程已退出：\n" + srv.stderr.split("\n").slice(0, 6).join("\n"));
-    assert.match(reply, /^HTTP\/1\.1 4\d\d/, "应当回一个 4xx");
+    for (const text of cases) {
+      const reply = await rawHttp(srv.port, text);
+      await new Promise((r) => setTimeout(r, 100));
+      const label = JSON.stringify(text.split("\r\n").slice(0, 2));
+      assert.ok(srv.alive(), "服务进程已退出：" + label + "\n" + srv.stderr.split("\n").slice(0, 3).join("\n"));
+      assert.match(reply, /^HTTP\/1\.1 400 /, label);
+    }
     assert.equal((await request(srv.port, { path: "/health" })).status, 200);
+    assert.deepEqual(srv.callsOf("osascript"), []);
   });
 });
 
