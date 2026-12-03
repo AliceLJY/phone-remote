@@ -47,7 +47,9 @@ function writeStubs(binDir) {
  * opts.prepare(dir): 启动前对服务目录做的额外准备
  */
 async function startServer(opts = {}) {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "phone-remote-test-"));
+  // 取真实路径：macOS 的 os.tmpdir() 在 /var 下，而 /var 是指向 /private/var 的符号链接，
+  // 服务里的 __dirname 是解析后的路径，不先解析的话路径比对会对不上。
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "phone-remote-test-")));
   const dir = path.join(root, opts.dirName || "app");
   const bin = path.join(root, "bin");
   const home = path.join(root, "home");
