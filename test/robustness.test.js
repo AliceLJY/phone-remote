@@ -1,0 +1,115 @@
+// 对外边界：默认只听本机；以及几处钉住的疑似 bug（每条都写成修好后应有的样子）。
+"use strict";
+const { test } = require("node:test");
+const assert = require("node:assert/strict");
+const net = require("net");
+const os = require("os");
+const fs = require("fs");
+const path = require("path");
+const { startServer, request, post } = require("./helpers/harness");
+const { knownBug } = require("./helpers/known-bug");
+
+async function withServer(opts, fn) {
+  const srv = await startServer(opts);
+  try { await fn(srv); } finally { await srv.stop(); }
+}
+
+function tryConnect(host, port) {
+  return new Promise((resolve) => {
+    const s = net.connect({ host, port });
+    s.setTimeout(1500);
+    s.on("connect", () => { s.destroy(); resolve("connected"); });
+    s.on("timeout", () => { s.destroy(); resolve("timeout"); });
+    s.on("error", (e) => resolve(e.code));
+  });
+}
+
+// 原样发一段 HTTP 报文，收回服务端写回的全部字节（或连接错误）。
+function rawHttp(port, text) {
+  return new Promise((resolve) => {
+    const s = net.connect({ host: "127.0.0.1", port });
+    let out = "";
+    s.setTimeout(2000);
+    s.on("connect", () => s.write(text));
+    s.on("data", (d) => (out += d));
+    s.on("end", () => resolve(out));
+    s.on("close", () => resolve(out));
+    s.on("timeout", () => { s.destroy(); resolve(out); });
+    s.on("error", () => resolve(out));
+  });
+}
+
+const lanIPv4 = Object.values(os.networkInterfaces()).flat().find((a) => a && a.family === "IPv4" && !a.internal);
+
+test("不设 HOST 时只听 127.0.0.1：本机能连，局域网地址连不上", { skip: !lanIPv4 && "本机没有非回环 IPv4 地址" }, async () => {
+  await withServer({}, async (srv) => {
+    assert.equal(await tryConnect("127.0.0.1", srv.port), "connected");
+    assert.notEqual(await tryConnect(lanIPv4.address, srv.port), "connected");
+  });
+});
+
+test("显式 HOST=0.0.0.0 时局域网地址也能连（说明上一条测的是默认值，不是环境原因）", { skip: !lanIPv4 && "本机没有非回环 IPv4 地址" }, async () => {
+  await withServer({ env: { HOST: "0.0.0.0" } }, async (srv) => {
+    assert.equal(await tryConnect(lanIPv4.address, srv.port), "connected");
+  });
+});
+
+// ── 疑似 bug ──
+
+knownBug("Host 头不合法（如「a b」）时整个服务进程崩溃，不需要 token（server.js:164）", async () => {
+  await withServer({}, async (srv) => {
+    const reply = await rawHttp(srv.port, "GET /health HTTP/1.1\r\nHost: a b\r\nConnection: close\r\n\r\n");
+    // 给进程一点时间：崩的话会在这里退出
+    await new Promise((r) => setTimeout(r, 300));
+    assert.ok(srv.alive(), "服务进程已退出：\n" + srv.stderr.split("\n").slice(0, 6).join("\n"));
+    assert.match(reply, /^HTTP\/1\.1 4\d\d/, "应当回一个 4xx");
+    assert.equal((await request(srv.port, { path: "/health" })).status, 200);
+  });
+});
+
+knownBug("请求体是 JSON 的 null 时回 500（读 null 的属性抛错），应当回 400（server.js:180、185）", async () => {
+  await withServer({}, async (srv) => {
+    for (const ep of ["/type", "/key", "/launch"]) {
+      const r = await request(srv.port, { method: "POST", path: `${ep}?t=${srv.token}`, body: "null" });
+      assert.equal(r.status, 400, `${ep} 实际 ${r.status} ${r.text}`);
+    }
+  });
+});
+
+knownBug("两条 /type 几乎同时到达时共用同一个 .clip.tmp，前一条粘出来的是后一条的文字（server.js:112-116）", async () => {
+  // 替身 osascript 等 400ms 再读中转文件，模拟真实粘贴的耗时
+  await withServer({ env: { STUB_OSA_SLEEP_MS: "400" } }, async (srv) => {
+    const a = post(srv, "/type", { text: "第一条：git status" });
+    await new Promise((r) => setTimeout(r, 50));
+    const b = post(srv, "/type", { text: "第二条：npm test" });
+    await Promise.all([a, b]);
+    const pasted = srv.callsOf("osascript").map((c) => c.clip).sort();
+    assert.deepEqual(pasted, ["第一条：git status", "第二条：npm test"].sort());
+  });
+});
+
+knownBug("请求体超过 1MB 时先断开连接再回 400，客户端收不到「body too large」，前端只会显示「连不上 mini」（server.js:151、177）", async () => {
+  await withServer({}, async (srv) => {
+    const body = JSON.stringify({ text: "y".repeat(1_100_000) });
+    let r;
+    try {
+      r = await request(srv.port, { method: "POST", path: `/type?t=${srv.token}`, body });
+    } catch (e) {
+      assert.fail(`客户端拿到的是连接错误 ${e.code}，不是 400`);
+    }
+    assert.deepEqual([r.status, r.json], [400, { error: "body too large" }]);
+  });
+});
+
+knownBug("服务所在目录的路径里有双引号时，/type 生成的 AppleScript 字符串被截断（server.js:116，路径未转义）", async () => {
+  await withServer({ dirName: 'phone "remote"' }, async (srv) => {
+    const r = await post(srv, "/type", { text: "hi" });
+    assert.equal(r.status, 200);
+    const script = srv.callsOf("osascript")[0].args[1];
+    const clip = path.join(srv.dir, ".clip.tmp");
+    // 修好后应当把 " 和 \ 转义，AppleScript 读到的仍是同一个路径
+    const escaped = clip.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+    assert.equal(script, `set the clipboard to (read POSIX file "${escaped}" as «class utf8»)`);
+    assert.ok(fs.existsSync(clip));
+  });
+});
