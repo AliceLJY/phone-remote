@@ -56,7 +56,7 @@ test("显式 HOST=0.0.0.0 时局域网地址也能连（说明上一条测的是
 
 // ── 疑似 bug ──
 
-knownBug("Host 头不合法（如「a b」）时整个服务进程崩溃，不需要 token（server.js:164）", async () => {
+knownBug("Host 头不合法（如「a b」）时整个服务进程崩溃，不需要 token（server.js:164）", "服务进程已退出", async () => {
   await withServer({}, async (srv) => {
     const reply = await rawHttp(srv.port, "GET /health HTTP/1.1\r\nHost: a b\r\nConnection: close\r\n\r\n");
     // 给进程一点时间：崩的话会在这里退出
@@ -67,7 +67,7 @@ knownBug("Host 头不合法（如「a b」）时整个服务进程崩溃，不�
   });
 });
 
-knownBug("请求体是 JSON 的 null 时回 500（读 null 的属性抛错），应当回 400（server.js:180、185）", async () => {
+knownBug("请求体是 JSON 的 null 时回 500（读 null 的属性抛错），应当回 400（server.js:180、185）", "实际 500", async () => {
   await withServer({}, async (srv) => {
     for (const ep of ["/type", "/key", "/launch"]) {
       const r = await request(srv.port, { method: "POST", path: `${ep}?t=${srv.token}`, body: "null" });
@@ -76,7 +76,7 @@ knownBug("请求体是 JSON 的 null 时回 500（读 null 的属性抛错），
   });
 });
 
-knownBug("两条 /type 几乎同时到达时共用同一个 .clip.tmp，前一条粘出来的是后一条的文字（server.js:112-116）", async () => {
+knownBug("两条 /type 几乎同时到达时共用同一个 .clip.tmp，前一条粘出来的是后一条的文字（server.js:112-116）", "粘贴内容串了", async () => {
   // 替身 osascript 等 400ms 再读中转文件，模拟真实粘贴的耗时
   await withServer({ env: { STUB_OSA_SLEEP_MS: "400" } }, async (srv) => {
     const a = post(srv, "/type", { text: "第一条：git status" });
@@ -84,11 +84,11 @@ knownBug("两条 /type 几乎同时到达时共用同一个 .clip.tmp，前一�
     const b = post(srv, "/type", { text: "第二条：npm test" });
     await Promise.all([a, b]);
     const pasted = srv.callsOf("osascript").map((c) => c.clip).sort();
-    assert.deepEqual(pasted, ["第一条：git status", "第二条：npm test"].sort());
+    assert.deepEqual(pasted, ["第一条：git status", "第二条：npm test"].sort(), "粘贴内容串了：" + JSON.stringify(pasted));
   });
 });
 
-knownBug("请求体超过 1MB 时先断开连接再回 400，客户端收不到「body too large」，前端只会显示「连不上 mini」（server.js:151、177）", async () => {
+knownBug("请求体超过 1MB 时先断开连接再回 400，客户端收不到「body too large」，前端只会显示「连不上 mini」（server.js:151、177）", "客户端拿到的是连接错误", async () => {
   await withServer({}, async (srv) => {
     const body = JSON.stringify({ text: "y".repeat(1_100_000) });
     let r;
@@ -101,7 +101,7 @@ knownBug("请求体超过 1MB 时先断开连接再回 400，客户端收不到�
   });
 });
 
-knownBug("服务所在目录的路径里有双引号时，/type 生成的 AppleScript 字符串被截断（server.js:116，路径未转义）", async () => {
+knownBug("服务所在目录的路径里有双引号时，/type 生成的 AppleScript 字符串被截断（server.js:116，路径未转义）", "路径没有转义", async () => {
   await withServer({ dirName: 'phone "remote"' }, async (srv) => {
     const r = await post(srv, "/type", { text: "hi" });
     assert.equal(r.status, 200);
@@ -109,7 +109,7 @@ knownBug("服务所在目录的路径里有双引号时，/type 生成的 AppleS
     const clip = path.join(srv.dir, ".clip.tmp");
     // 修好后应当把 " 和 \ 转义，AppleScript 读到的仍是同一个路径
     const escaped = clip.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
-    assert.equal(script, `set the clipboard to (read POSIX file "${escaped}" as «class utf8»)`);
+    assert.equal(script, `set the clipboard to (read POSIX file "${escaped}" as «class utf8»)`, "AppleScript 里的路径没有转义");
     assert.ok(fs.existsSync(clip));
   });
 });
