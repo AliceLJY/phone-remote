@@ -177,6 +177,7 @@ async function handle(req, res) {
     if (!tokenOk(url.searchParams.get("t"))) return send(res, 401, { error: "bad token" });
     let body;
     try { body = await readBody(req); } catch (e) { return send(res, 400, { error: String(e.message) }); }
+    if (body === null || typeof body !== "object" || Array.isArray(body)) return send(res, 400, { error: "body must be a JSON object" });
     try {
       if (url.pathname === "/type") {
         const text = typeof body.text === "string" ? body.text : "";

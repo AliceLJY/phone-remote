@@ -96,14 +96,20 @@ test("Host 头或请求行畸形时回 400，进程不退出、不需要 token �
   });
 });
 
-knownBug("请求体是 JSON 的 null 时回 500（读 null 的属性抛错），应当回 400（server.js:180、185）", "实际 500", async () => {
-  await withServer({}, async (srv) => {
-    for (const ep of ["/type", "/key", "/launch"]) {
-      const r = await request(srv.port, { method: "POST", path: `${ep}?t=${srv.token}`, body: "null" });
-      assert.equal(r.status, 400, `${ep} 实际 ${r.status} ${r.text}`);
-    }
+for (const ep of ["/type", "/key", "/launch"]) {
+  test(`${ep}：请求体是 JSON 但不是对象（null、数字、字符串、数组、布尔）时回 400，不调任何执行器`, async () => {
+    await withServer({}, async (srv) => {
+      for (const body of ["null", "123", '"str"', "[]", '["enter"]', "true"]) {
+        const r = await request(srv.port, { method: "POST", path: `${ep}?t=${srv.token}`, body });
+        assert.equal(r.status, 400, `${ep} ${body} 实际 ${r.status} ${r.text}`);
+        assert.deepEqual(r.json, { error: "body must be a JSON object" }, `${ep} ${body}`);
+      }
+      assert.deepEqual(srv.callsOf("osascript"), []);
+      assert.deepEqual(srv.callsOf("open"), []);
+      assert.ok(srv.alive());
+    });
   });
-});
+}
 
 knownBug("两条 /type 几乎同时到达时共用同一个 .clip.tmp，前一条粘出来的是后一条的文字（server.js:112-116）", "粘贴内容串了", async () => {
   // 替身 osascript 等 400ms 再读中转文件，模拟真实粘贴的耗时
